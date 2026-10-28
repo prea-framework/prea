@@ -28,6 +28,10 @@ func envVar(name, value string) string {
 	return name + "=" + value
 }
 
+// stopSignals stop the server. The CLI forwards them, since the server runs
+// in its own process group; SIGHUP is the terminal closing.
+var stopSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT}
+
 var profileFlag = &cli.StringFlag{
 	Name:  "profile",
 	Usage: "config profile: loads config/application-<profile>.yaml",
@@ -58,6 +62,7 @@ func migrateCommand() *cli.Command {
 			},
 		}
 	}
+
 	return &cli.Command{
 		Name:  "migrate",
 		Usage: "Manage the database migrations (database.migrations in the config)",
@@ -96,17 +101,24 @@ func runServer(ctx context.Context, cmd *cli.Command, env ...string) error {
 	if cmd.IsSet("profile") {
 		env = append(env, envVar(profileEnv, cmd.String("profile")))
 	}
+
 	server, err := startServer(bin, env)
 	if err != nil {
 		return err
 	}
+
 	go forward(signals, server)
-	var exit *exec.ExitError
-	if err := server.Wait(); errors.As(err, &exit) {
-		return cli.Exit("", exit.ExitCode())
-	} else if err != nil {
-		return err
+
+	return exitCode(server.Wait())
+}
+
+// buildServer builds the main package of the project at dir into bin. It
+// fails with a "build:" error; the go command already printed why.
+func buildServer(ctx context.Context, dir, bin string) error {
+	if err := goCmd(ctx, dir, nil, "build", "-o", bin, "."); err != nil {
+		return fmt.Errorf("build: %w", err)
 	}
+
 	return nil
 }
 
@@ -117,12 +129,9 @@ func startServer(bin string, env []string) (*exec.Cmd, error) {
 	server.Env = append(os.Environ(), env...)
 	server.Stdout, server.Stderr = os.Stdout, os.Stderr
 	ownGroup(server)
+
 	return server, server.Start()
 }
-
-// stopSignals stop the server. The CLI forwards them, since the server runs
-// in its own process group; SIGHUP is the terminal closing.
-var stopSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT}
 
 // forward passes every signal to server: the first one shuts it down
 // gracefully, a second one stops it at once.
@@ -132,15 +141,19 @@ func forward(signals <-chan os.Signal, server *exec.Cmd) {
 		if sig == syscall.SIGHUP {
 			sig = syscall.SIGTERM
 		}
+
 		server.Process.Signal(sig)
 	}
 }
 
-// buildServer builds the main package of the project at dir into bin. It
-// fails with a "build:" error; the go command already printed why.
-func buildServer(ctx context.Context, dir, bin string) error {
-	if err := goCmd(ctx, dir, nil, "build", "-o", bin, "."); err != nil {
-		return fmt.Errorf("build: %w", err)
+// exitCode turns the error of a server that exited with a code into a
+// [cli.ExitCoder] with that code and no message: the server already logged
+// why it stopped. Other errors, and nil, pass through.
+func exitCode(err error) error {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return cli.Exit("", exit.ExitCode())
 	}
-	return nil
+
+	return err
 }

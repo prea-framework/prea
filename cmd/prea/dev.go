@@ -121,38 +121,61 @@ func shutdown(server *exec.Cmd) {
 	server.Wait()
 }
 
-// watcher polls the sources of a project.
+// watcher polls the sources of a project every interval.
 type watcher struct {
-	dir    string
-	ticker *time.Ticker
-	seen   map[string]time.Time
+	dir      string
+	interval time.Duration
+	ticker   *time.Ticker
+	seen     map[string]time.Time
 }
 
 func newWatcher(dir string, interval time.Duration) *watcher {
-	return &watcher{dir: dir, ticker: time.NewTicker(interval), seen: sources(dir)}
+	return &watcher{dir: dir, interval: interval, ticker: time.NewTicker(interval), seen: sources(dir)}
 }
 
 // waitForChange returns true once the sources changed and then stayed the
-// same for one tick, since editors save in steps. It returns false when ctx
-// ends or a stop signal arrives.
+// same for one interval, since editors save in steps. It returns false when
+// ctx ends or a stop signal arrives.
 func (w *watcher) waitForChange(ctx context.Context, signals <-chan os.Signal) bool {
+	// The first poll comes one interval after the wait starts, not at
+	// whatever phase the ticker kept during the build: a change saved right
+	// after a rebuild is then seen on the first poll, not one interval late.
+	w.ticker.Reset(w.interval)
+
 	changed := false
-	for {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-signals:
-			return false
-		case <-w.ticker.C:
-		}
-		now := sources(w.dir)
-		same := maps.Equal(now, w.seen)
-		w.seen = now
+	for w.tick(ctx, signals) {
+		same := w.poll()
 		if changed && same {
 			return true
 		}
+
 		changed = changed || !same
 	}
+
+	return false
+}
+
+// tick waits for the next tick. It returns false when ctx ends or a stop
+// signal arrives first.
+func (w *watcher) tick(ctx context.Context, signals <-chan os.Signal) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-signals:
+		return false
+	case <-w.ticker.C:
+		return true
+	}
+}
+
+// poll takes a new snapshot of the sources and reports whether it equals
+// the previous one.
+func (w *watcher) poll() bool {
+	now := sources(w.dir)
+	same := maps.Equal(now, w.seen)
+	w.seen = now
+
+	return same
 }
 
 // sources maps what dev watches in the project at dir to its modification

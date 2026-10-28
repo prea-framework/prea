@@ -13,6 +13,15 @@ var validName = regexp.MustCompile(`^[a-zA-Z]+(_[a-zA-Z]+)*$`)
 // validNameHint tells the user what [validName] accepts.
 const validNameHint = "use letters, in camel case or separated by _ (OrderItem, order_item)"
 
+// initialisms keep one case in Go names: APIKey, UserID, HTTPLog.
+var initialisms = map[string]bool{
+	"acl": true, "api": true, "ascii": true, "cpu": true, "css": true, "dns": true,
+	"eof": true, "html": true, "http": true, "https": true, "id": true, "ip": true,
+	"json": true, "jwt": true, "rpc": true, "sla": true, "smtp": true, "sql": true,
+	"ssh": true, "tcp": true, "tls": true, "ttl": true, "udp": true, "ui": true,
+	"uid": true, "uri": true, "url": true, "utf": true, "uuid": true, "xml": true,
+}
+
 // names derives every form of a valid name: the package, the type, the
 // table and the route.
 func names(name string) templateData {
@@ -58,15 +67,6 @@ func capitalize(word string) string {
 	}
 
 	return strings.ToUpper(word[:1]) + word[1:]
-}
-
-// initialisms keep one case in Go names: APIKey, UserID, HTTPLog.
-var initialisms = map[string]bool{
-	"acl": true, "api": true, "ascii": true, "cpu": true, "css": true, "dns": true,
-	"eof": true, "html": true, "http": true, "https": true, "id": true, "ip": true,
-	"json": true, "jwt": true, "rpc": true, "sla": true, "smtp": true, "sql": true,
-	"ssh": true, "tcp": true, "tls": true, "ttl": true, "udp": true, "ui": true,
-	"uid": true, "uri": true, "url": true, "utf": true, "uuid": true, "xml": true,
 }
 
 // snakeCase splits camel case like the database module does:
