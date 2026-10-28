@@ -18,6 +18,23 @@ import (
 //go:embed all:templates
 var templatesFS embed.FS
 
+// The template trees and files of templatesFS.
+const (
+	newTemplates                = "templates/new"
+	preaTemplates               = "templates/prea"
+	middlewareComponentTemplate = "templates/middleware/component.go.tmpl"
+	middlewareFuncTemplate      = "templates/middleware/func.go.tmpl"
+)
+
+// middlewareTemplate returns the template of a middleware component or, with
+// plainFunc, of a middleware function.
+func middlewareTemplate(plainFunc bool) string {
+	if plainFunc {
+		return middlewareFuncTemplate
+	}
+	return middlewareComponentTemplate
+}
+
 // templateData is what the templates see.
 type templateData struct {
 	Pkg       string // package and directory: orderitem (Go packages have no "_")
@@ -67,4 +84,19 @@ func render(dst, name string, data templateData) error {
 		return err
 	}
 	return os.WriteFile(dst, src, 0o644)
+}
+
+// exists reports whether a file or directory exists at path.
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// removeOnFailure removes path, and everything under it, if *err is not
+// nil. Defer it right after path is created, with err the named result of
+// the function that writes into path.
+func removeOnFailure(err *error, path string) {
+	if *err != nil {
+		os.RemoveAll(path)
+	}
 }

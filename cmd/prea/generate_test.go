@@ -356,10 +356,10 @@ func TestTemplatesRender(t *testing.T) {
 			dir := t.TempDir()
 			data := names(name)
 			data.Import = "example.com/app/preas/" + data.Pkg
-			if err := renderTree("templates/prea", dir, data); err != nil {
+			if err := renderTree(preaTemplates, dir, data); err != nil {
 				t.Fatal(err)
 			}
-			for _, tmpl := range []string{"templates/middleware.tmpl", "templates/middleware_func.tmpl"} {
+			for _, tmpl := range []string{middlewareComponentTemplate, middlewareFuncTemplate} {
 				if err := render(filepath.Join(dir, filepath.Base(tmpl)+".go"), tmpl, data); err != nil {
 					t.Fatal(err)
 				}

@@ -50,14 +50,10 @@ func createProject(ctx context.Context, name, module string, withDB bool, local 
 	if err := os.MkdirAll(name, 0o755); err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil {
-			os.RemoveAll(name)
-		}
-	}()
+	defer removeOnFailure(&err, name)
 
 	data := templateData{Name: name, Module: module, Framework: frameworkModule, WithDB: withDB}
-	if err := renderTree("templates/new", name, data); err != nil {
+	if err := renderTree(newTemplates, name, data); err != nil {
 		return err
 	}
 
