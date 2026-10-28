@@ -48,12 +48,12 @@ func testsCommand() *cli.Command {
 			// One package at a time: they share the tests database, and two
 			// packages creating the same tables at once (schema: create-drop)
 			// collide. An explicit -p wins.
-			// ponytail: serializes every package; a database per test (step 11)
-			// lets them run in parallel again.
+			// ponytail: serializes every package; a database per test would
+			// let them run in parallel again.
 			if !slices.ContainsFunc(args, func(a string) bool { return a == "-p" || strings.HasPrefix(a, "-p=") }) {
 				args = append([]string{"-p", "1"}, args...)
 			}
-			return goRun(ctx, []string{"PREA_PROFILE=tests"}, append([]string{"test"}, args...)...) // config.ProfileEnv
+			return goRun(ctx, []string{profileEnv + "=tests"}, append([]string{"test"}, args...)...)
 		},
 	}
 }

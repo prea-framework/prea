@@ -1,106 +1,25 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"embed"
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/format"
 	"go/parser"
 	"go/token"
-	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
-	"strings"
-	"text/template"
-	"unicode"
 
 	"github.com/urfave/cli/v3"
 )
 
 const (
-	frameworkModule = "github.com/prea-framework/prea"
-	preasDir        = "preas"
-	middlewareDir   = "middleware"
+	preasDir      = "preas"
+	middlewareDir = "middleware"
 )
-
-// templates/prea/<path>.tmpl becomes <preá dir>/<path>.go;
-// templates/middleware(_func).tmpl becomes <middleware dir>/<name>.go;
-// templates/new/<path>.tmpl becomes <project>/<path> (prea new). all: keeps
-// the dotfiles, like .gitignore.
-//
-//go:embed all:templates
-var templatesFS embed.FS
-
-// validName takes words of letters, in camel case or joined by "_":
-// OrderItem, orderItem, order_item. Digits are not allowed.
-var validName = regexp.MustCompile(`^[a-zA-Z]+(_[a-zA-Z]+)*$`)
-
-type templateData struct {
-	Pkg       string // orderitem: package and folder (Go packages have no "_")
-	Name      string // OrderItem: types
-	Table     string // order_item
-	Route     string // order-item
-	Framework string
-	Import    string
-	Module    string // prea new: the project's module path
-	WithDB    bool   // prea new --with-db
-}
-
-// names derives every form of a valid name.
-func names(name string) templateData {
-	var words []string
-	for part := range strings.SplitSeq(name, "_") {
-		words = append(words, strings.Split(snakeCase(part), "_")...)
-	}
-	var camel strings.Builder
-	for _, w := range words {
-		if initialisms[w] {
-			camel.WriteString(strings.ToUpper(w))
-		} else {
-			camel.WriteString(strings.ToUpper(w[:1]) + w[1:])
-		}
-	}
-	return templateData{
-		Pkg:       strings.Join(words, ""),
-		Name:      camel.String(),
-		Table:     strings.Join(words, "_"),
-		Route:     strings.Join(words, "-"),
-		Framework: frameworkModule,
-	}
-}
-
-// initialisms keep one case in Go names: APIKey, UserID, HTTPLog.
-var initialisms = map[string]bool{
-	"acl": true, "api": true, "ascii": true, "cpu": true, "css": true, "dns": true,
-	"eof": true, "html": true, "http": true, "https": true, "id": true, "ip": true,
-	"json": true, "jwt": true, "rpc": true, "sla": true, "smtp": true, "sql": true,
-	"ssh": true, "tcp": true, "tls": true, "ttl": true, "udp": true, "ui": true,
-	"uid": true, "uri": true, "url": true, "utf": true, "uuid": true, "xml": true,
-}
-
-// snakeCase splits camel case like the database package does:
-// OrderItem -> order_item, HTTPCode -> http_code.
-func snakeCase(name string) string {
-	runes := []rune(name)
-	var b strings.Builder
-	for i, r := range runes {
-		if unicode.IsUpper(r) && i > 0 {
-			prev := runes[i-1]
-			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
-			if unicode.IsLower(prev) || (unicode.IsUpper(prev) && nextLower) {
-				b.WriteByte('_')
-			}
-		}
-		b.WriteRune(unicode.ToLower(r))
-	}
-	return b.String()
-}
 
 func generateCommand() *cli.Command {
 	return &cli.Command{
@@ -113,7 +32,9 @@ func generateCommand() *cli.Command {
 				Aliases:   []string{"p"},
 				Usage:     "Create a new preá (module, handler, service, repository, model and dtos)",
 				ArgsUsage: "<name>",
-				Action:    withName(generatePrea),
+				Action: withName(validName, validNameHint, func(_ context.Context, _ *cli.Command, name string) error {
+					return generatePrea(name)
+				}),
 			},
 			{
 				Name:      "middleware",
@@ -124,29 +45,33 @@ func generateCommand() *cli.Command {
 					Name:  "func",
 					Usage: "plain function instead of a component (no injection; usable as a global middleware)",
 				}},
-				Action: func(ctx context.Context, cmd *cli.Command) error {
-					return withName(func(name string) error {
-						return generateMiddleware(name, cmd.Bool("func"))
-					})(ctx, cmd)
-				},
+				Action: withName(validName, validNameHint, func(_ context.Context, cmd *cli.Command, name string) error {
+					return generateMiddleware(name, cmd.Bool("func"))
+				}),
 			},
 		},
 	}
 }
 
-func withName(generate func(name string) error) cli.ActionFunc {
-	return func(_ context.Context, cmd *cli.Command) error {
+// withName returns an action that calls action with the command's only
+// argument. It fails if there isn't exactly one argument, or if it doesn't
+// match valid, telling the user the hint.
+func withName(valid *regexp.Regexp, hint string, action func(ctx context.Context, cmd *cli.Command, name string) error) cli.ActionFunc {
+	return func(ctx context.Context, cmd *cli.Command) error {
 		if cmd.NArg() != 1 {
 			return errors.New("expected exactly one argument: <name>")
 		}
 		name := cmd.Args().First()
-		if !validName.MatchString(name) {
-			return fmt.Errorf("invalid name %q: use letters, in camel case or separated by _ (OrderItem, order_item)", name)
+		if !valid.MatchString(name) {
+			return fmt.Errorf("invalid name %q: %s", name, hint)
 		}
-		return generate(name)
+		return action(ctx, cmd, name)
 	}
 }
 
+// generatePrea creates the preá name in preas/ and registers it in
+// preas/preas.go. Every check runs before it writes a file, and a failed
+// write removes the preá.
 func generatePrea(name string) error {
 	project, err := projectModule()
 	if err != nil {
@@ -183,6 +108,9 @@ func generatePrea(name string) error {
 	return nil
 }
 
+// generateMiddleware creates the middleware name in middleware/: a component
+// or, with plainFunc, a function. It fails without writing if the file or a
+// declaration with the type's name already exists.
 func generateMiddleware(name string, plainFunc bool) error {
 	if _, err := projectModule(); err != nil {
 		return err
@@ -243,52 +171,4 @@ func declaredIn(dir, name string) (string, bool, error) {
 		}
 	}
 	return "", false, nil
-}
-
-// projectModule returns the module path declared in ./go.mod.
-func projectModule() (string, error) {
-	data, err := os.ReadFile("go.mod")
-	if err != nil {
-		return "", errors.New("go.mod not found: run prea from the project root")
-	}
-	for line := range strings.Lines(string(data)) {
-		if mod, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
-			return strings.Trim(strings.TrimSpace(mod), `"`), nil
-		}
-	}
-	return "", errors.New("go.mod: module directive not found")
-}
-
-func renderAll(dir string, data templateData) error {
-	return fs.WalkDir(templatesFS, "templates/prea", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
-		}
-		rel := strings.TrimSuffix(strings.TrimPrefix(name, "templates/prea/"), ".tmpl") + ".go"
-		return render(filepath.Join(dir, filepath.FromSlash(rel)), name, data)
-	})
-}
-
-func render(dst, name string, data templateData) error {
-	tmpl, err := template.ParseFS(templatesFS, name)
-	if err != nil {
-		return fmt.Errorf("parse %s: %w", name, err)
-	}
-
-	var buf bytes.Buffer
-	if err := tmpl.Execute(&buf, data); err != nil {
-		return fmt.Errorf("render %s: %w", name, err)
-	}
-
-	src := buf.Bytes()
-	if strings.HasSuffix(dst, ".go") {
-		if src, err = format.Source(src); err != nil {
-			return fmt.Errorf("format %s: %w", name, err)
-		}
-	}
-
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(dst, src, 0o644)
 }

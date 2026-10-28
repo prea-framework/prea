@@ -73,7 +73,7 @@ func dev(ctx context.Context, profile string, interval time.Duration) error {
 		} else {
 			halt(server)
 			server = exec.Command(bin)
-			server.Env = append(os.Environ(), "PREA_PROFILE="+profile) // config.ProfileEnv
+			server.Env = append(os.Environ(), profileEnv+"="+profile)
 			server.Stdout, server.Stderr = os.Stdout, os.Stderr
 			ownGroup(server)
 			if err := server.Start(); err != nil {

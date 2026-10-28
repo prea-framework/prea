@@ -10,15 +10,18 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
 
+// registryFile declares the project's preás in `var Modules`.
 var registryFile = filepath.Join(preasDir, "preas.go")
 
 // registered returns registryFile with pkg.Module added to `var Modules` and
-// its import, without writing it, so every check runs before any file is
-// generated.
+// importPath to its imports. It doesn't write the file, so every check runs
+// before any file is generated. It fails if registryFile has no `var Modules`
+// list or parenthesized import block, or already imports a package named pkg.
 func registered(pkg, importPath string) ([]byte, error) {
 	src, err := os.ReadFile(registryFile)
 	if err != nil {
@@ -52,8 +55,8 @@ func registered(pkg, importPath string) ([]byte, error) {
 	if n := len(modules.Elts); n > 0 && !bytes.Contains(src[offset(modules.Elts[n-1].End()):offset(modules.Rbrace)], []byte(",")) {
 		entry = ", " + entry
 	}
-	src = insertAt(src, offset(modules.Rbrace), entry)
-	src = insertAt(src, offset(lastImport.End()), "\n"+strconv.Quote(importPath))
+	src = slices.Insert(src, offset(modules.Rbrace), []byte(entry)...)
+	src = slices.Insert(src, offset(lastImport.End()), []byte("\n"+strconv.Quote(importPath))...)
 
 	out, err := format.Source(src)
 	if err != nil {
@@ -70,10 +73,8 @@ func importName(is *ast.ImportSpec) string {
 	return path.Base(p)
 }
 
-func insertAt(src []byte, at int, text string) []byte {
-	return append(src[:at:at], append([]byte(text), src[at:]...)...)
-}
-
+// findModulesList returns the list of `var Modules`, or nil if file doesn't
+// declare it.
 func findModulesList(file *ast.File) *ast.CompositeLit {
 	for _, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)
@@ -91,7 +92,9 @@ func findModulesList(file *ast.File) *ast.CompositeLit {
 	return nil
 }
 
-// findLastImport returns the last import starting with prefix, or the last import of the block.
+// findLastImport returns the last import of the parenthesized import block
+// that starts with prefix, or the block's last import if none does. It
+// returns nil if file has no such block.
 func findLastImport(file *ast.File, prefix string) *ast.ImportSpec {
 	for _, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)

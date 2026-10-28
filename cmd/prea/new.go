@@ -14,11 +14,15 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
-var projectName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]*$`)
+// frameworkModule is the module path of the framework's root module.
+const frameworkModule = "github.com/prea-framework/prea"
 
-// frameworkModules are the modules a project needs: the root (prea.Run)
-// and the ones it requires. --local points each one at a clone.
+// frameworkModules are the modules a project needs, relative to
+// frameworkModule: the root (prea.Run) and the ones it requires. --local
+// points each one at a clone.
 var frameworkModules = []string{"", "config", "core", "database", "di", "logger", "security"}
+
+var projectName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]*$`)
 
 func newCommand() *cli.Command {
 	return &cli.Command{
@@ -30,21 +34,16 @@ func newCommand() *cli.Command {
 			&cli.BoolFlag{Name: "with-db", Usage: "configure a database in the profiles and generate a CRUD preá (item)"},
 			&cli.StringFlag{Name: "local", Usage: "use the framework from a local clone instead of downloading it (to develop the framework)"},
 		},
-		Action: func(ctx context.Context, cmd *cli.Command) error {
-			if cmd.NArg() != 1 {
-				return errors.New("expected exactly one argument: <name>")
-			}
-			name := cmd.Args().First()
-			if !projectName.MatchString(name) {
-				return fmt.Errorf("invalid name %q: start with a letter, then letters, digits, - or _", name)
-			}
+		Action: withName(projectName, "start with a letter, then letters, digits, - or _", func(ctx context.Context, cmd *cli.Command, name string) error {
 			return createProject(ctx, name, cmp.Or(cmd.String("module"), name), cmd.Bool("with-db"), cmd.String("local"))
-		},
+		}),
 	}
 }
 
-// createProject renders templates/new into name and resolves the framework.
-// On failure it leaves nothing behind.
+// createProject renders templates/new into the directory name and resolves
+// the framework: from a clone at local, or the latest published version when
+// local is empty. It fails if name exists and is not empty; on any later
+// failure it removes name.
 func createProject(ctx context.Context, name, module string, withDB bool, local string) (err error) {
 	if entries, err := os.ReadDir(name); err == nil && len(entries) > 0 {
 		return fmt.Errorf("%s already exists and is not empty", name)
@@ -92,7 +91,8 @@ func createProject(ctx context.Context, name, module string, withDB bool, local 
 	return nil
 }
 
-// useLocal requires the framework modules from a clone at dir.
+// useLocal requires the framework modules from a clone at dir, adding a
+// replace for each one to gomod. It fails if dir has no prea.go.
 func useLocal(gomod, dir string) error {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -124,4 +124,19 @@ func inDir(dir string, fn func() error) error {
 	}
 	defer os.Chdir(wd)
 	return fn()
+}
+
+// projectModule returns the module path declared in ./go.mod. It fails if
+// there's no go.mod, which means prea isn't running at the project root.
+func projectModule() (string, error) {
+	data, err := os.ReadFile("go.mod")
+	if err != nil {
+		return "", errors.New("go.mod not found: run prea from the project root")
+	}
+	for line := range strings.Lines(string(data)) {
+		if mod, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
+			return strings.Trim(strings.TrimSpace(mod), `"`), nil
+		}
+	}
+	return "", errors.New("go.mod: module directive not found")
 }
