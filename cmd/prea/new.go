@@ -82,7 +82,7 @@ func createProject(ctx context.Context, name, module string, withDB bool, local 
 		}
 	}
 	for _, args := range steps {
-		if err := inDir(name, func() error { return goRun(ctx, nil, args...) }); err != nil {
+		if err := inDir(name, func() error { return goCmd(ctx, ".", nil, args...) }); err != nil {
 			return fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
 		}
 	}

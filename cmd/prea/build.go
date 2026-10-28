@@ -20,19 +20,18 @@ func buildCommand() *cli.Command {
 		SkipFlagParsing: true,
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			args := cmd.Args().Slice()
-			if !slices.ContainsFunc(args, func(a string) bool { return a == "-o" || strings.HasPrefix(a, "-o=") }) {
+			if !hasFlag(args, "-o") {
 				project, err := projectModule()
 				if err != nil {
 					return err
 				}
 				args = append([]string{"-o", filepath.Join("bin", path.Base(project))}, args...)
 			}
-			return goRun(ctx, nil, append(append([]string{"build"}, args...), ".")...)
+			return goCmd(ctx, ".", nil, append(append([]string{"build"}, args...), ".")...)
 		},
 	}
 }
 
-// testsCommand runs go test with the tests profile (config/application-tests.yaml).
 func testsCommand() *cli.Command {
 	return &cli.Command{
 		Name:            "tests",
@@ -45,23 +44,31 @@ func testsCommand() *cli.Command {
 			if !slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, ".") }) {
 				args = append(args, "./...")
 			}
-			// One package at a time: they share the tests database, and two
-			// packages creating the same tables at once (schema: create-drop)
-			// collide. An explicit -p wins.
+			// One package at a time: the packages share the tests database,
+			// and two of them creating the same tables at once (schema:
+			// create-drop) collide.
 			// ponytail: serializes every package; a database per test would
 			// let them run in parallel again.
-			if !slices.ContainsFunc(args, func(a string) bool { return a == "-p" || strings.HasPrefix(a, "-p=") }) {
+			if !hasFlag(args, "-p") {
 				args = append([]string{"-p", "1"}, args...)
 			}
-			return goRun(ctx, []string{profileEnv + "=tests"}, append([]string{"test"}, args...)...)
+			return goCmd(ctx, ".", []string{profileEnv + "=tests"}, append([]string{"test"}, args...)...)
 		},
 	}
 }
 
-// goRun runs the go command in the current directory with the extra env.
-func goRun(ctx context.Context, env []string, args ...string) error {
+// goCmd runs the go command with args in dir, with env added to the CLI's
+// environment and the CLI's stdin, stdout and stderr.
+func goCmd(ctx context.Context, dir string, env []string, args ...string) error {
 	c := exec.CommandContext(ctx, "go", args...)
+	c.Dir = dir
 	c.Env = append(os.Environ(), env...)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return c.Run()
+}
+
+// hasFlag reports whether args set the go flag name, as "name value" or
+// "name=value".
+func hasFlag(args []string, name string) bool {
+	return slices.ContainsFunc(args, func(a string) bool { return a == name || strings.HasPrefix(a, name+"=") })
 }

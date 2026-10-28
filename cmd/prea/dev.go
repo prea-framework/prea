@@ -68,7 +68,7 @@ func dev(ctx context.Context, profile string, interval time.Duration) error {
 	seen := sources()
 	for n := 0; ; n++ {
 		bin := filepath.Join(dir, fmt.Sprint("server-", n))
-		if err := buildServer(ctx, bin); err != nil {
+		if err := buildServer(ctx, ".", bin); err != nil {
 			fmt.Fprintln(os.Stderr, "prea dev:", err, "(the running version keeps serving)")
 		} else {
 			halt(server)

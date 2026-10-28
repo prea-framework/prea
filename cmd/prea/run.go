@@ -80,7 +80,7 @@ func runServer(ctx context.Context, cmd *cli.Command, env ...string) error {
 	defer os.RemoveAll(dir)
 
 	bin := filepath.Join(dir, "server")
-	if err := buildServer(ctx, bin); err != nil {
+	if err := buildServer(ctx, ".", bin); err != nil {
 		return err
 	}
 
@@ -88,14 +88,11 @@ func runServer(ctx context.Context, cmd *cli.Command, env ...string) error {
 	signal.Notify(signals, stopSignals...)
 	defer signal.Stop(signals)
 
-	server := exec.Command(bin)
-	server.Env = append(os.Environ(), env...)
 	if cmd.IsSet("profile") {
-		server.Env = append(server.Env, profileEnv+"="+cmd.String("profile"))
+		env = append(env, profileEnv+"="+cmd.String("profile"))
 	}
-	server.Stdout, server.Stderr = os.Stdout, os.Stderr
-	ownGroup(server)
-	if err := server.Start(); err != nil {
+	server, err := startServer(bin, env)
+	if err != nil {
 		return err
 	}
 	go forward(signals, server)
@@ -106,6 +103,16 @@ func runServer(ctx context.Context, cmd *cli.Command, env ...string) error {
 		return err
 	}
 	return nil
+}
+
+// startServer starts the server binary bin with env added to the CLI's
+// environment and the CLI's stdout and stderr, in its own process group.
+func startServer(bin string, env []string) (*exec.Cmd, error) {
+	server := exec.Command(bin)
+	server.Env = append(os.Environ(), env...)
+	server.Stdout, server.Stderr = os.Stdout, os.Stderr
+	ownGroup(server)
+	return server, server.Start()
 }
 
 // stopSignals stop the server. The CLI forwards them, since the server runs
@@ -124,9 +131,10 @@ func forward(signals <-chan os.Signal, server *exec.Cmd) {
 	}
 }
 
-// buildServer builds the main package at the project root into bin.
-func buildServer(ctx context.Context, bin string) error {
-	if err := goRun(ctx, nil, "build", "-o", bin, "."); err != nil {
+// buildServer builds the main package of the project at dir into bin. It
+// fails with a "build:" error; the go command already printed why.
+func buildServer(ctx context.Context, dir, bin string) error {
+	if err := goCmd(ctx, dir, nil, "build", "-o", bin, "."); err != nil {
 		return fmt.Errorf("build: %w", err)
 	}
 	return nil
