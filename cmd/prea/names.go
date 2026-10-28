@@ -16,25 +16,48 @@ const validNameHint = "use letters, in camel case or separated by _ (OrderItem, 
 // names derives every form of a valid name: the package, the type, the
 // table and the route.
 func names(name string) templateData {
-	var words []string
-	for part := range strings.SplitSeq(name, "_") {
-		words = append(words, strings.Split(snakeCase(part), "_")...)
-	}
-	var camel strings.Builder
-	for _, w := range words {
-		if initialisms[w] {
-			camel.WriteString(strings.ToUpper(w))
-		} else {
-			camel.WriteString(strings.ToUpper(w[:1]) + w[1:])
-		}
-	}
+	words := splitWords(name)
+
 	return templateData{
 		Pkg:       strings.Join(words, ""),
-		Name:      camel.String(),
+		Name:      camelCase(words),
 		Table:     strings.Join(words, "_"),
 		Route:     strings.Join(words, "-"),
 		Framework: frameworkModule,
 	}
+}
+
+// splitWords splits a valid name into lower case words, at each "_" and at
+// each camel case boundary: order_item and OrderItem both give [order item].
+func splitWords(name string) []string {
+	var words []string
+
+	for part := range strings.SplitSeq(name, "_") {
+		words = append(words, strings.Split(snakeCase(part), "_")...)
+	}
+
+	return words
+}
+
+// camelCase joins lower case words into a Go name: [user id] -> UserID.
+func camelCase(words []string) string {
+	var b strings.Builder
+
+	for _, w := range words {
+		b.WriteString(capitalize(w))
+	}
+
+	return b.String()
+}
+
+// capitalize returns a lower case word with its first letter in upper
+// case, or all of it in upper case if it is an initialism.
+func capitalize(word string) string {
+	if initialisms[word] {
+		return strings.ToUpper(word)
+	}
+
+	return strings.ToUpper(word[:1]) + word[1:]
 }
 
 // initialisms keep one case in Go names: APIKey, UserID, HTTPLog.
@@ -51,15 +74,27 @@ var initialisms = map[string]bool{
 func snakeCase(name string) string {
 	runes := []rune(name)
 	var b strings.Builder
+
 	for i, r := range runes {
-		if unicode.IsUpper(r) && i > 0 {
-			prev := runes[i-1]
-			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
-			if unicode.IsLower(prev) || (unicode.IsUpper(prev) && nextLower) {
-				b.WriteByte('_')
-			}
+		if wordStartsAt(runes, i) {
+			b.WriteByte('_')
 		}
 		b.WriteRune(unicode.ToLower(r))
 	}
+
 	return b.String()
+}
+
+// wordStartsAt reports whether a new word starts at runes[i], an upper case
+// letter that follows a lower case one (orderItem), or that ends an acronym
+// and is followed by a lower case one (HTTPCode).
+func wordStartsAt(runes []rune, i int) bool {
+	if i == 0 || !unicode.IsUpper(runes[i]) {
+		return false
+	}
+
+	prev := runes[i-1]
+	nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+
+	return unicode.IsLower(prev) || unicode.IsUpper(prev) && nextLower
 }
