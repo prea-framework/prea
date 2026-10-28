@@ -34,6 +34,8 @@ func TestDev(t *testing.T) {
 	}
 	t.Chdir("shop")
 	url := fmt.Sprintf("http://127.0.0.1:%d/health", usePort(t))
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp) // where dev keeps the binaries
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -76,10 +78,16 @@ func TestDev(t *testing.T) {
 	src, _ := os.ReadFile(handler)
 	write(t, handler, strings.Replace(string(src), `"ok"`, `"changed"`, 1))
 	eventually(`"changed"`, "a change to a handler must restart the server with it")
+	src, _ = os.ReadFile(handler)
+	write(t, handler, strings.Replace(string(src), `"changed"`, `"again"`, 1))
+	eventually(`"again"`, "every change must restart the server")
+	if bins, _ := filepath.Glob(filepath.Join(tmp, "prea-dev*", "*")); len(bins) > 2 {
+		t.Fatalf("dev must keep at most two binaries, not one per rebuild: %v", bins)
+	}
 
 	write(t, filepath.Join("preas", "health", "broken.go"), "package health\n\nfunc {\n")
 	time.Sleep(3 * time.Second) // time to notice, rebuild and fail
-	if got := body(); !strings.Contains(got, `"changed"`) {
+	if got := body(); !strings.Contains(got, `"again"`) {
 		t.Fatalf("a build error must keep the running version: %q", got)
 	}
 
@@ -103,7 +111,7 @@ func TestSources(t *testing.T) {
 	} {
 		write(t, filepath.FromSlash(f), "")
 	}
-	got := slices.Sorted(maps.Keys(sources()))
+	got := slices.Sorted(maps.Keys(sources(".")))
 	want := []string{".env", "config/application.yaml", "main.go", "preas/x/x.go"}
 	for i := range want {
 		want[i] = filepath.FromSlash(want[i])

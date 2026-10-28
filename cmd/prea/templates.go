@@ -30,14 +30,15 @@ type templateData struct {
 	WithDB    bool   // prea new --with-db
 }
 
-// renderAll renders templates/prea/<path>.tmpl into dir/<path>.go.
-func renderAll(dir string, data templateData) error {
-	return fs.WalkDir(templatesFS, "templates/prea", func(name string, entry fs.DirEntry, err error) error {
+// renderTree renders every template under root, a directory of
+// templatesFS, into dst: root/<path>.tmpl becomes dst/<path>.
+func renderTree(root, dst string, data templateData) error {
+	return fs.WalkDir(templatesFS, root, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
 		}
-		rel := strings.TrimSuffix(strings.TrimPrefix(name, "templates/prea/"), ".tmpl") + ".go"
-		return render(filepath.Join(dir, filepath.FromSlash(rel)), name, data)
+		rel := strings.TrimSuffix(strings.TrimPrefix(name, root+"/"), ".tmpl")
+		return render(filepath.Join(dst, filepath.FromSlash(rel)), name, data)
 	})
 }
 

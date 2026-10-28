@@ -21,7 +21,7 @@ func buildCommand() *cli.Command {
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			args := cmd.Args().Slice()
 			if !hasFlag(args, "-o") {
-				project, err := projectModule()
+				project, err := projectModule(".")
 				if err != nil {
 					return err
 				}

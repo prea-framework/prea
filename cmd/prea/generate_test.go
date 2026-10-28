@@ -271,7 +271,7 @@ func TestRegistered(t *testing.T) {
 			newProject(t)
 			src := head + tc.modules + "\n"
 			write(t, registryFile, src)
-			out, err := registered("product", "example.com/app/preas/product")
+			out, err := registered(".", "product", "example.com/app/preas/product")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -293,7 +293,7 @@ func TestRegistered(t *testing.T) {
 	t.Run("aliased import with the same name", func(t *testing.T) {
 		newProject(t)
 		write(t, registryFile, head+"var Modules = []*core.Module{user.Module, x.Module}\n")
-		if _, err := registered("x", "example.com/app/preas/x"); err == nil {
+		if _, err := registered(".", "x", "example.com/app/preas/x"); err == nil {
 			t.Fatal("x is already the alias of auth")
 		}
 	})
@@ -356,7 +356,7 @@ func TestTemplatesRender(t *testing.T) {
 			dir := t.TempDir()
 			data := names(name)
 			data.Import = "example.com/app/preas/" + data.Pkg
-			if err := renderAll(dir, data); err != nil {
+			if err := renderTree("templates/prea", dir, data); err != nil {
 				t.Fatal(err)
 			}
 			for _, tmpl := range []string{"templates/middleware.tmpl", "templates/middleware_func.tmpl"} {

@@ -33,7 +33,7 @@ func generateCommand() *cli.Command {
 				Usage:     "Create a new preá (module, handler, service, repository, model and dtos)",
 				ArgsUsage: "<name>",
 				Action: withName(validName, validNameHint, func(_ context.Context, _ *cli.Command, name string) error {
-					return generatePrea(name)
+					return generatePrea(".", name)
 				}),
 			},
 			{
@@ -46,7 +46,7 @@ func generateCommand() *cli.Command {
 					Usage: "plain function instead of a component (no injection; usable as a global middleware)",
 				}},
 				Action: withName(validName, validNameHint, func(_ context.Context, cmd *cli.Command, name string) error {
-					return generateMiddleware(name, cmd.Bool("func"))
+					return generateMiddleware(".", name, cmd.Bool("func"))
 				}),
 			},
 		},
@@ -69,11 +69,11 @@ func withName(valid *regexp.Regexp, hint string, action func(ctx context.Context
 	}
 }
 
-// generatePrea creates the preá name in preas/ and registers it in
-// preas/preas.go. Every check runs before it writes a file, and a failed
-// write removes the preá.
-func generatePrea(name string) error {
-	project, err := projectModule()
+// generatePrea creates the preá name in preas/ of the project at dir and
+// registers it in preas/preas.go. Every check runs before it writes a file,
+// and a failed write removes the preá.
+func generatePrea(dir, name string) error {
+	project, err := projectModule(dir)
 	if err != nil {
 		return err
 	}
@@ -84,45 +84,47 @@ func generatePrea(name string) error {
 		return fmt.Errorf("invalid name %q: %s is a Go keyword", name, pkg)
 	}
 	data.Import = path.Join(project, preasDir, pkg)
-	dir := filepath.Join(preasDir, pkg)
+	rel := filepath.Join(preasDir, pkg)
+	dst := filepath.Join(dir, rel)
 
-	if _, err := os.Stat(dir); err == nil {
+	if _, err := os.Stat(dst); err == nil {
 		return fmt.Errorf("preá %q already exists", pkg)
 	}
-	registry, err := registered(pkg, data.Import)
+	registry, err := registered(dir, pkg, data.Import)
 	if err != nil {
 		return fmt.Errorf("register module: %w", err)
 	}
 
-	if err := renderAll(dir, data); err != nil {
-		os.RemoveAll(dir)
+	if err := renderTree("templates/prea", dst, data); err != nil {
+		os.RemoveAll(dst)
 		return err
 	}
 
-	if err := os.WriteFile(registryFile, registry, 0o644); err != nil {
-		os.RemoveAll(dir)
+	if err := os.WriteFile(filepath.Join(dir, registryFile), registry, 0o644); err != nil {
+		os.RemoveAll(dst)
 		return fmt.Errorf("register module: %w", err)
 	}
 
-	fmt.Printf("preá %q created at %s and registered in %s\n", pkg, dir, registryFile)
+	fmt.Printf("preá %q created at %s and registered in %s\n", pkg, rel, registryFile)
 	return nil
 }
 
-// generateMiddleware creates the middleware name in middleware/: a component
-// or, with plainFunc, a function. It fails without writing if the file or a
-// declaration with the type's name already exists.
-func generateMiddleware(name string, plainFunc bool) error {
-	if _, err := projectModule(); err != nil {
+// generateMiddleware creates the middleware name in middleware/ of the
+// project at dir: a component or, with plainFunc, a function. It fails
+// without writing if the file or a declaration with the type's name already
+// exists.
+func generateMiddleware(dir, name string, plainFunc bool) error {
+	if _, err := projectModule(dir); err != nil {
 		return err
 	}
 
 	data := names(name)
 	data.Pkg = "middleware"
-	dst := filepath.Join(middlewareDir, data.Table+".go")
-	if _, err := os.Stat(dst); err == nil {
-		return fmt.Errorf("middleware %s already exists", dst)
+	rel := filepath.Join(middlewareDir, data.Table+".go")
+	if _, err := os.Stat(filepath.Join(dir, rel)); err == nil {
+		return fmt.Errorf("middleware %s already exists", rel)
 	}
-	if file, ok, err := declaredIn(middlewareDir, data.Name); err != nil || ok {
+	if file, ok, err := declaredIn(filepath.Join(dir, middlewareDir), data.Name); err != nil || ok {
 		return cmp.Or(err, fmt.Errorf("%s is already declared in %s", data.Name, file))
 	}
 
@@ -130,11 +132,11 @@ func generateMiddleware(name string, plainFunc bool) error {
 	if plainFunc {
 		tmpl = "templates/middleware_func.tmpl"
 	}
-	if err := render(dst, tmpl, data); err != nil {
+	if err := render(filepath.Join(dir, rel), tmpl, data); err != nil {
 		return err
 	}
 
-	fmt.Printf("middleware %s created at %s\n", data.Name, dst)
+	fmt.Printf("middleware %s created at %s\n", data.Name, rel)
 	return nil
 }
 

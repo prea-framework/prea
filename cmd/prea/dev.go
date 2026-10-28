@@ -65,38 +65,33 @@ func dev(ctx context.Context, profile string, interval time.Duration) error {
 		}
 	}
 
-	seen := sources()
-	for n := 0; ; n++ {
-		bin := filepath.Join(dir, fmt.Sprint("server-", n))
-		if err := buildServer(ctx, ".", bin); err != nil {
+	bin, next := filepath.Join(dir, "server"), filepath.Join(dir, "next")
+	seen := sources(".")
+	for {
+		if err := buildServer(ctx, ".", next); err != nil {
 			fmt.Fprintln(os.Stderr, "prea dev:", err, "(the running version keeps serving)")
 		} else {
 			halt(server)
-			server = exec.Command(bin)
-			server.Env = append(os.Environ(), profileEnv+"="+profile)
-			server.Stdout, server.Stderr = os.Stdout, os.Stderr
-			ownGroup(server)
-			if err := server.Start(); err != nil {
+			if err := os.Rename(next, bin); err != nil {
+				return err
+			}
+			if server, err = startServer(bin, []string{profileEnv + "=" + profile}); err != nil {
 				return err
 			}
 		}
 
-		// Wait for a change, then for the sources to settle (editors save in steps).
-		for changed := false; !changed; {
+		// Wait for a change, then for the sources to settle: editors save in steps.
+		for dirty := false; ; {
 			if !sleep() {
 				return nil
 			}
-			now := sources()
-			changed = !maps.Equal(now, seen)
+			now := sources(".")
+			same := maps.Equal(now, seen)
 			seen = now
-		}
-		for settled := false; !settled; {
-			if !sleep() {
-				return nil
+			if dirty && same {
+				break
 			}
-			now := sources()
-			settled = maps.Equal(now, seen)
-			seen = now
+			dirty = dirty || !same
 		}
 		fmt.Fprintln(os.Stderr, "prea dev: change detected, rebuilding")
 	}
@@ -111,25 +106,28 @@ func halt(server *exec.Cmd) {
 	server.Wait()
 }
 
-// sources maps what dev watches to its modification time: the .go files
-// (tests don't restart the server), config/ and .env. It skips hidden
-// directories and bin/.
-func sources() map[string]time.Time {
+// sources maps what dev watches in the project at dir to its modification
+// time: the .go files (tests don't restart the server), config/ and .env. It
+// skips hidden directories, bin/ and node_modules/.
+func sources(dir string) map[string]time.Time {
 	files := map[string]time.Time{}
-	filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if path != "." && (strings.HasPrefix(name, ".") || name == "bin" || name == "node_modules") {
+			if path != dir && (strings.HasPrefix(name, ".") || name == "bin" || name == "node_modules") {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		watched := strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") ||
-			path == ".env" || strings.HasPrefix(path, "config"+string(filepath.Separator))
-		if info, err := d.Info(); watched && err == nil {
+			path == filepath.Join(dir, ".env") || strings.HasPrefix(path, filepath.Join(dir, "config")+string(filepath.Separator))
+		if !watched {
+			return nil
+		}
+		if info, err := d.Info(); err == nil {
 			files[path] = info.ModTime()
 		}
 		return nil

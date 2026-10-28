@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -58,33 +57,23 @@ func createProject(ctx context.Context, name, module string, withDB bool, local 
 	}()
 
 	data := templateData{Name: name, Module: module, Framework: frameworkModule, WithDB: withDB}
-	err = fs.WalkDir(templatesFS, "templates/new", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
-		}
-		rel := strings.TrimSuffix(strings.TrimPrefix(name, "templates/new/"), ".tmpl")
-		return render(filepath.Join(data.Name, filepath.FromSlash(rel)), name, data)
-	})
-	if err != nil {
+	if err := renderTree("templates/new", name, data); err != nil {
 		return err
 	}
 
-	steps := [][]string{{"get", frameworkModule + "@latest"}, {"mod", "tidy"}}
 	if local != "" {
 		if err := useLocal(filepath.Join(name, "go.mod"), local); err != nil {
 			return err
 		}
-		steps = steps[1:]
 	}
 	if withDB {
-		if err := inDir(name, func() error { return generatePrea("item") }); err != nil {
+		if err := generatePrea(name, "item"); err != nil {
 			return err
 		}
 	}
-	for _, args := range steps {
-		if err := inDir(name, func() error { return goCmd(ctx, ".", nil, args...) }); err != nil {
-			return fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
-		}
+	// Without a require, tidy resolves the framework to its latest version.
+	if err := goCmd(ctx, name, nil, "mod", "tidy"); err != nil {
+		return fmt.Errorf("go mod tidy: %w", err)
 	}
 
 	fmt.Printf("project %s created: cd %s && cp .env.example .env && prea dev\n", name, name)
@@ -113,23 +102,11 @@ func useLocal(gomod, dir string) error {
 	return errors.Join(err, f.Close())
 }
 
-// inDir runs fn with dir as the current directory, as the generator expects.
-func inDir(dir string, fn func() error) error {
-	wd, err := os.Getwd()
-	if err != nil {
-		return err
-	}
-	if err := os.Chdir(dir); err != nil {
-		return err
-	}
-	defer os.Chdir(wd)
-	return fn()
-}
-
-// projectModule returns the module path declared in ./go.mod. It fails if
-// there's no go.mod, which means prea isn't running at the project root.
-func projectModule() (string, error) {
-	data, err := os.ReadFile("go.mod")
+// projectModule returns the module path declared in the go.mod of the
+// project at dir. It fails if there's no go.mod, which means dir isn't the
+// project root.
+func projectModule(dir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "go.mod"))
 	if err != nil {
 		return "", errors.New("go.mod not found: run prea from the project root")
 	}

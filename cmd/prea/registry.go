@@ -15,15 +15,16 @@ import (
 	"strings"
 )
 
-// registryFile declares the project's preás in `var Modules`.
+// registryFile is the file, relative to the project, that declares its preás
+// in `var Modules`.
 var registryFile = filepath.Join(preasDir, "preas.go")
 
-// registered returns registryFile with pkg.Module added to `var Modules` and
+// registered returns the registryFile of the project at dir with pkg.Module added to `var Modules` and
 // importPath to its imports. It doesn't write the file, so every check runs
 // before any file is generated. It fails if registryFile has no `var Modules`
 // list or parenthesized import block, or already imports a package named pkg.
-func registered(pkg, importPath string) ([]byte, error) {
-	src, err := os.ReadFile(registryFile)
+func registered(dir, pkg, importPath string) ([]byte, error) {
+	src, err := os.ReadFile(filepath.Join(dir, registryFile))
 	if err != nil {
 		return nil, fmt.Errorf("%w: run prea from the project root", err)
 	}
