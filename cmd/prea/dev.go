@@ -50,7 +50,7 @@ func dev(ctx context.Context, profile string, interval time.Duration) error {
 	server := &devServer{
 		bin:  filepath.Join(dir, "server"),
 		next: filepath.Join(dir, "next"),
-		env:  []string{profileEnv + "=" + profile},
+		env:  []string{envVar(profileEnv, profile)},
 	}
 	defer server.stop(signals)
 

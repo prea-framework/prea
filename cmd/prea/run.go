@@ -23,6 +23,11 @@ const (
 	migrateEnv = "PREA_MIGRATE"
 )
 
+// envVar returns the environment entry that sets name to value.
+func envVar(name, value string) string {
+	return name + "=" + value
+}
+
 var profileFlag = &cli.StringFlag{
 	Name:  "profile",
 	Usage: "config profile: loads config/application-<profile>.yaml",
@@ -49,7 +54,7 @@ func migrateCommand() *cli.Command {
 			Usage:     usage,
 			ArgsUsage: args,
 			Action: func(ctx context.Context, cmd *cli.Command) error {
-				return runServer(ctx, cmd, migrateEnv+"="+strings.Join(append([]string{name}, cmd.Args().Slice()...), " "))
+				return runServer(ctx, cmd, envVar(migrateEnv, strings.Join(append([]string{name}, cmd.Args().Slice()...), " ")))
 			},
 		}
 	}
@@ -89,7 +94,7 @@ func runServer(ctx context.Context, cmd *cli.Command, env ...string) error {
 	defer signal.Stop(signals)
 
 	if cmd.IsSet("profile") {
-		env = append(env, profileEnv+"="+cmd.String("profile"))
+		env = append(env, envVar(profileEnv, cmd.String("profile")))
 	}
 	server, err := startServer(bin, env)
 	if err != nil {

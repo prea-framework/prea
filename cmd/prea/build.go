@@ -52,7 +52,7 @@ func testsCommand() *cli.Command {
 			if !hasFlag(args, "-p") {
 				args = append([]string{"-p", "1"}, args...)
 			}
-			return goCmd(ctx, ".", []string{profileEnv + "=tests"}, append([]string{"test"}, args...)...)
+			return goCmd(ctx, ".", []string{envVar(profileEnv, "tests")}, append([]string{"test"}, args...)...)
 		},
 	}
 }

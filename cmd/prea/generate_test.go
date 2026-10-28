@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -190,7 +189,7 @@ func TestGeneratePrea(t *testing.T) {
 		}
 	}
 
-	modules, imports := registry(t, files[filepath.ToSlash(registryFile)])
+	modules, imports := registryEntries(t, files[filepath.ToSlash(registryFile)])
 	if !slices.Equal(modules, []string{"orderitem.Module"}) || !slices.Contains(imports, "example.com/app/preas/orderitem") {
 		t.Fatalf("registry: %v %v", modules, imports)
 	}
@@ -199,7 +198,7 @@ func TestGeneratePrea(t *testing.T) {
 	if err := run("g", "p", "Product"); err != nil {
 		t.Fatal(err)
 	}
-	modules, imports = registry(t, snapshot(t)[filepath.ToSlash(registryFile)])
+	modules, imports = registryEntries(t, snapshot(t)[filepath.ToSlash(registryFile)])
 	if !slices.Equal(modules, []string{"orderitem.Module", "product.Module"}) ||
 		!slices.Equal(imports, []string{"time", "example.com/app/preas/orderitem", "example.com/app/preas/product", "github.com/prea-framework/prea/core"}) { // gofmt sorts the group
 		t.Fatalf("registry after two: %v %v", modules, imports)
@@ -275,7 +274,7 @@ func TestRegistered(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			modules, imports := registry(t, string(out))
+			modules, imports := registryEntries(t, string(out))
 			if strings.Join(modules, " ") != tc.want {
 				t.Fatalf("modules: %v\n%s", modules, out)
 			}
@@ -299,18 +298,17 @@ func TestRegistered(t *testing.T) {
 	})
 }
 
-// registry returns the Modules elements and the imports of a preas.go.
-func registry(t *testing.T, src string) (modules, imports []string) {
+// registryEntries returns the Modules elements and the imports of a preas.go.
+func registryEntries(t *testing.T, src string) (modules, imports []string) {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, src)
 	}
 	for _, is := range file.Imports {
-		p, _ := strconv.Unquote(is.Path.Value)
-		imports = append(imports, p)
+		imports = append(imports, importPathOf(is))
 	}
-	lit := findModulesList(file)
+	lit := modulesList(file)
 	if lit == nil {
 		t.Fatal("Modules not found")
 	}
