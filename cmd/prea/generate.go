@@ -77,10 +77,13 @@ func generatePrea(dir, name string) error {
 	if err != nil {
 		return err
 	}
+
 	if err := p.write(dir); err != nil {
 		return err
 	}
+
 	fmt.Printf("preá %q created at %s and registered in %s\n", p.data.Pkg, p.rel, registryFile)
+
 	return nil
 }
 
@@ -92,10 +95,13 @@ func generateMiddleware(dir, name string, plainFunc bool) error {
 	if err != nil {
 		return err
 	}
+
 	if err := m.write(dir); err != nil {
 		return err
 	}
+
 	fmt.Printf("middleware %s created at %s\n", m.data.Name, m.rel)
+
 	return nil
 }
 
@@ -114,15 +120,19 @@ func newPrea(dir, name string) (*prea, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	p := &prea{data: names(name)}
 	p.data.Import = path.Join(project, preasDir, p.data.Pkg)
 	p.rel = filepath.Join(preasDir, p.data.Pkg)
+
 	if err := p.check(dir, name); err != nil {
 		return nil, err
 	}
+
 	if p.registry, err = registered(dir, p.data.Pkg, p.data.Import); err != nil {
 		return nil, fmt.Errorf("register module: %w", err)
 	}
+
 	return p, nil
 }
 
@@ -131,9 +141,11 @@ func (p *prea) check(dir, name string) error {
 	if token.IsKeyword(p.data.Pkg) {
 		return fmt.Errorf("invalid name %q: %s is a Go keyword", name, p.data.Pkg)
 	}
+
 	if exists(filepath.Join(dir, p.rel)) {
 		return fmt.Errorf("preá %q already exists", p.data.Pkg)
 	}
+
 	return nil
 }
 
@@ -142,12 +154,15 @@ func (p *prea) check(dir, name string) error {
 func (p *prea) write(dir string) (err error) {
 	dst := filepath.Join(dir, p.rel)
 	defer removeOnFailure(&err, dst)
+
 	if err := renderTree(preaTemplates, dst, p.data); err != nil {
 		return err
 	}
+
 	if err := os.WriteFile(filepath.Join(dir, registryFile), p.registry, 0o644); err != nil {
 		return fmt.Errorf("register module: %w", err)
 	}
+
 	return nil
 }
 
@@ -166,12 +181,15 @@ func newMiddleware(dir, name string, plainFunc bool) (*middleware, error) {
 	if _, err := projectModule(dir); err != nil {
 		return nil, err
 	}
+
 	m := &middleware{data: names(name), template: middlewareTemplate(plainFunc)}
 	m.data.Pkg = middlewareDir
 	m.rel = filepath.Join(middlewareDir, m.data.Table+".go")
+
 	if err := m.check(dir); err != nil {
 		return nil, err
 	}
+
 	return m, nil
 }
 
@@ -181,13 +199,16 @@ func (m *middleware) check(dir string) error {
 	if exists(filepath.Join(dir, m.rel)) {
 		return fmt.Errorf("middleware %s already exists", m.rel)
 	}
+
 	file, err := declaredIn(filepath.Join(dir, middlewareDir), m.data.Name)
 	if err != nil {
 		return err
 	}
+
 	if file != "" {
 		return fmt.Errorf("%s is already declared in %s", m.data.Name, file)
 	}
+
 	return nil
 }
 
@@ -209,6 +230,7 @@ func declaredIn(dir, name string) (string, error) {
 			return f, nil
 		}
 	}
+
 	return "", nil
 }
 
@@ -219,6 +241,7 @@ func declares(path, name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+
 	return slices.ContainsFunc(topLevelIdents(file), func(id *ast.Ident) bool { return id.Name == name }), nil
 }
 
@@ -235,6 +258,7 @@ func topLevelIdents(file *ast.File) []*ast.Ident {
 			idents = append(idents, specIdents(gen.Specs)...)
 		}
 	}
+
 	return idents
 }
 
@@ -250,5 +274,6 @@ func specIdents(specs []ast.Spec) []*ast.Ident {
 			idents = append(idents, vs.Names...)
 		}
 	}
+
 	return idents
 }

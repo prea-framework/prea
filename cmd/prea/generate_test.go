@@ -42,8 +42,8 @@ func (a *Auth) Handle(c *gin.Context) { c.Next() }
 func Owner(c *gin.Context) { c.Next() }
 `
 
-// newProject creates a project in a temp dir and moves into it.
-func newProject(t *testing.T) string {
+// tempProject creates a project in a temp dir and moves into it.
+func tempProject(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "go.mod"), "module example.com/app\n\ngo 1.26\n")
@@ -122,7 +122,7 @@ func TestValidName(t *testing.T) {
 }
 
 func TestArgs(t *testing.T) {
-	newProject(t)
+	tempProject(t)
 	before := snapshot(t)
 	for _, args := range [][]string{
 		{"g", "p"},
@@ -145,7 +145,7 @@ func TestArgs(t *testing.T) {
 }
 
 func TestGeneratePrea(t *testing.T) {
-	newProject(t)
+	tempProject(t)
 	if err := run("g", "p", "order_item"); err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestGeneratePreaBadRegistry(t *testing.T) {
 		"Modules not a list": "package preas\n\nimport (\n\t\"github.com/prea-framework/prea/core\"\n)\n\nvar Modules = core.All()\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			newProject(t)
+			tempProject(t)
 			write(t, registryFile, src)
 			before := snapshot(t)
 			if err := run("g", "p", "product"); err == nil {
@@ -238,7 +238,7 @@ func TestGeneratePreaBadRegistry(t *testing.T) {
 		})
 	}
 	t.Run("no registry", func(t *testing.T) {
-		newProject(t)
+		tempProject(t)
 		os.Remove(registryFile)
 		if err := run("g", "p", "product"); err == nil {
 			t.Fatal("must fail")
@@ -248,7 +248,7 @@ func TestGeneratePreaBadRegistry(t *testing.T) {
 		}
 	})
 	t.Run("no go.mod", func(t *testing.T) {
-		newProject(t)
+		tempProject(t)
 		os.Remove("go.mod")
 		if err := run("g", "p", "product"); err == nil || !strings.Contains(err.Error(), "go.mod") {
 			t.Fatalf("must ask for the project root: %v", err)
@@ -268,7 +268,7 @@ func TestRegistered(t *testing.T) {
 		"var group":           {"var (\n\tA = 1\n\tModules = []*core.Module{user.Module, x.Module}\n)", "user.Module x.Module product.Module"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			newProject(t)
+			tempProject(t)
 			src := head + tc.modules + "\n"
 			write(t, registryFile, src)
 			out, err := registered(".", "product", "example.com/app/preas/product")
@@ -291,7 +291,7 @@ func TestRegistered(t *testing.T) {
 		})
 	}
 	t.Run("aliased import with the same name", func(t *testing.T) {
-		newProject(t)
+		tempProject(t)
 		write(t, registryFile, head+"var Modules = []*core.Module{user.Module, x.Module}\n")
 		if _, err := registered(".", "x", "example.com/app/preas/x"); err == nil {
 			t.Fatal("x is already the alias of auth")
@@ -322,7 +322,7 @@ func registry(t *testing.T, src string) (modules, imports []string) {
 }
 
 func TestGenerateMiddleware(t *testing.T) {
-	newProject(t)
+	tempProject(t)
 	if err := run("g", "m", "rate_limit"); err != nil {
 		t.Fatal(err)
 	}

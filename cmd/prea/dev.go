@@ -61,9 +61,11 @@ func dev(ctx context.Context, profile string, interval time.Duration) error {
 		if err := server.rebuild(ctx); err != nil {
 			return err
 		}
+
 		if !w.waitForChange(ctx, signals) {
 			return nil
 		}
+
 		fmt.Fprintln(os.Stderr, "prea dev: change detected, rebuilding")
 	}
 }
@@ -84,12 +86,16 @@ func (s *devServer) rebuild(ctx context.Context) error {
 		fmt.Fprintln(os.Stderr, "prea dev:", err, "(the running version keeps serving)")
 		return nil
 	}
+
 	shutdown(s.cmd)
+
 	if err := os.Rename(s.next, s.bin); err != nil {
 		return err
 	}
+
 	cmd, err := startServer(s.bin, s.env)
 	s.cmd = cmd
+
 	return err
 }
 
@@ -99,6 +105,7 @@ func (s *devServer) stop(signals <-chan os.Signal) {
 	if s.cmd == nil || s.cmd.Process == nil {
 		return
 	}
+
 	go forward(signals, s.cmd)
 	shutdown(s.cmd)
 }
@@ -109,6 +116,7 @@ func shutdown(server *exec.Cmd) {
 	if server == nil || server.Process == nil {
 		return
 	}
+
 	server.Process.Signal(syscall.SIGTERM)
 	server.Wait()
 }
@@ -167,6 +175,7 @@ func sources(dir string) map[string]time.Time {
 		}
 		return nil
 	})
+
 	return files
 }
 
@@ -181,5 +190,6 @@ func watched(dir, path string) bool {
 	if strings.HasSuffix(path, ".go") {
 		return !strings.HasSuffix(path, "_test.go")
 	}
+
 	return path == filepath.Join(dir, ".env") || strings.HasPrefix(path, filepath.Join(dir, "config")+string(filepath.Separator))
 }

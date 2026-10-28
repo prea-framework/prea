@@ -32,6 +32,7 @@ func middlewareTemplate(plainFunc bool) string {
 	if plainFunc {
 		return middlewareFuncTemplate
 	}
+
 	return middlewareComponentTemplate
 }
 
@@ -69,11 +70,13 @@ func render(dst, name string, data templateData) error {
 	}
 
 	var buf bytes.Buffer
+
 	if err := tmpl.Execute(&buf, data); err != nil {
 		return fmt.Errorf("render %s: %w", name, err)
 	}
 
 	src := buf.Bytes()
+
 	if strings.HasSuffix(dst, ".go") {
 		if src, err = format.Source(src); err != nil {
 			return fmt.Errorf("format %s: %w", name, err)
@@ -83,12 +86,14 @@ func render(dst, name string, data templateData) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
+
 	return os.WriteFile(dst, src, 0o644)
 }
 
 // exists reports whether a file or directory exists at path.
 func exists(path string) bool {
 	_, err := os.Stat(path)
+
 	return err == nil
 }
 

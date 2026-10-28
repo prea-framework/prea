@@ -29,7 +29,7 @@ func fakeGo(t *testing.T) func() string {
 
 func TestBuildAndTests(t *testing.T) {
 	last := fakeGo(t)
-	newProject(t) // module example.com/app
+	tempProject(t) // module example.com/app
 	for args, want := range map[string]string{
 		"build":                        "build -o bin/app . | profile=dev",
 		"build -o out/server":          "build -o out/server . | profile=dev",
