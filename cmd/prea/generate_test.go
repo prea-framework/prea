@@ -367,3 +367,12 @@ func TestTemplatesRender(t *testing.T) {
 		})
 	}
 }
+
+func TestOutsideProject(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{{"g", "p", "order"}, {"g", "m", "auth"}, {"build"}} {
+		if err := run(args...); err == nil || err.Error() != "go.mod not found: run prea from the project root" {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+}

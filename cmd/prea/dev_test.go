@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -88,5 +90,25 @@ func TestDev(t *testing.T) {
 	done <- nil // for the deferred check
 	if got := body(); got != "" {
 		t.Fatalf("the server must stop with dev: %q", got)
+	}
+}
+
+// dev watches the .go files, config/ and .env; not tests, hidden
+// directories, bin/ or node_modules/.
+func TestSources(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, f := range []string{
+		"main.go", "preas/x/x.go", "config/application.yaml", ".env",
+		"preas/x/x_test.go", ".git/x.go", "bin/x.go", "node_modules/x.go", "README.md", "preas/.env",
+	} {
+		write(t, filepath.FromSlash(f), "")
+	}
+	got := slices.Sorted(maps.Keys(sources()))
+	want := []string{".env", "config/application.yaml", "main.go", "preas/x/x.go"}
+	for i := range want {
+		want[i] = filepath.FromSlash(want[i])
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("sources: %v, want %v", got, want)
 	}
 }
