@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -42,8 +41,8 @@ func (a *Auth) Handle(c *gin.Context) { c.Next() }
 func Owner(c *gin.Context) { c.Next() }
 `
 
-// newProject creates a project in a temp dir and moves into it.
-func newProject(t *testing.T) string {
+// tempProject creates a project in a temp dir and moves into it.
+func tempProject(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "go.mod"), "module example.com/app\n\ngo 1.26\n")
@@ -122,7 +121,7 @@ func TestValidName(t *testing.T) {
 }
 
 func TestArgs(t *testing.T) {
-	newProject(t)
+	tempProject(t)
 	before := snapshot(t)
 	for _, args := range [][]string{
 		{"g", "p"},
@@ -145,7 +144,7 @@ func TestArgs(t *testing.T) {
 }
 
 func TestGeneratePrea(t *testing.T) {
-	newProject(t)
+	tempProject(t)
 	if err := run("g", "p", "order_item"); err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +189,7 @@ func TestGeneratePrea(t *testing.T) {
 		}
 	}
 
-	modules, imports := registry(t, files[filepath.ToSlash(registryFile)])
+	modules, imports := registryEntries(t, files[filepath.ToSlash(registryFile)])
 	if !slices.Equal(modules, []string{"orderitem.Module"}) || !slices.Contains(imports, "example.com/app/preas/orderitem") {
 		t.Fatalf("registry: %v %v", modules, imports)
 	}
@@ -199,7 +198,7 @@ func TestGeneratePrea(t *testing.T) {
 	if err := run("g", "p", "Product"); err != nil {
 		t.Fatal(err)
 	}
-	modules, imports = registry(t, snapshot(t)[filepath.ToSlash(registryFile)])
+	modules, imports = registryEntries(t, snapshot(t)[filepath.ToSlash(registryFile)])
 	if !slices.Equal(modules, []string{"orderitem.Module", "product.Module"}) ||
 		!slices.Equal(imports, []string{"time", "example.com/app/preas/orderitem", "example.com/app/preas/product", "github.com/prea-framework/prea/core"}) { // gofmt sorts the group
 		t.Fatalf("registry after two: %v %v", modules, imports)
@@ -226,7 +225,7 @@ func TestGeneratePreaBadRegistry(t *testing.T) {
 		"Modules not a list": "package preas\n\nimport (\n\t\"github.com/prea-framework/prea/core\"\n)\n\nvar Modules = core.All()\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			newProject(t)
+			tempProject(t)
 			write(t, registryFile, src)
 			before := snapshot(t)
 			if err := run("g", "p", "product"); err == nil {
@@ -238,7 +237,7 @@ func TestGeneratePreaBadRegistry(t *testing.T) {
 		})
 	}
 	t.Run("no registry", func(t *testing.T) {
-		newProject(t)
+		tempProject(t)
 		os.Remove(registryFile)
 		if err := run("g", "p", "product"); err == nil {
 			t.Fatal("must fail")
@@ -248,7 +247,7 @@ func TestGeneratePreaBadRegistry(t *testing.T) {
 		}
 	})
 	t.Run("no go.mod", func(t *testing.T) {
-		newProject(t)
+		tempProject(t)
 		os.Remove("go.mod")
 		if err := run("g", "p", "product"); err == nil || !strings.Contains(err.Error(), "go.mod") {
 			t.Fatalf("must ask for the project root: %v", err)
@@ -268,14 +267,14 @@ func TestRegistered(t *testing.T) {
 		"var group":           {"var (\n\tA = 1\n\tModules = []*core.Module{user.Module, x.Module}\n)", "user.Module x.Module product.Module"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			newProject(t)
+			tempProject(t)
 			src := head + tc.modules + "\n"
 			write(t, registryFile, src)
-			out, err := registered("product", "example.com/app/preas/product")
+			out, err := registered(".", "product", "example.com/app/preas/product")
 			if err != nil {
 				t.Fatal(err)
 			}
-			modules, imports := registry(t, string(out))
+			modules, imports := registryEntries(t, string(out))
 			if strings.Join(modules, " ") != tc.want {
 				t.Fatalf("modules: %v\n%s", modules, out)
 			}
@@ -291,26 +290,25 @@ func TestRegistered(t *testing.T) {
 		})
 	}
 	t.Run("aliased import with the same name", func(t *testing.T) {
-		newProject(t)
+		tempProject(t)
 		write(t, registryFile, head+"var Modules = []*core.Module{user.Module, x.Module}\n")
-		if _, err := registered("x", "example.com/app/preas/x"); err == nil {
+		if _, err := registered(".", "x", "example.com/app/preas/x"); err == nil {
 			t.Fatal("x is already the alias of auth")
 		}
 	})
 }
 
-// registry returns the Modules elements and the imports of a preas.go.
-func registry(t *testing.T, src string) (modules, imports []string) {
+// registryEntries returns the Modules elements and the imports of a preas.go.
+func registryEntries(t *testing.T, src string) (modules, imports []string) {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, src)
 	}
 	for _, is := range file.Imports {
-		p, _ := strconv.Unquote(is.Path.Value)
-		imports = append(imports, p)
+		imports = append(imports, importPathOf(is))
 	}
-	lit := findModulesList(file)
+	lit := modulesList(file)
 	if lit == nil {
 		t.Fatal("Modules not found")
 	}
@@ -322,7 +320,7 @@ func registry(t *testing.T, src string) (modules, imports []string) {
 }
 
 func TestGenerateMiddleware(t *testing.T) {
-	newProject(t)
+	tempProject(t)
 	if err := run("g", "m", "rate_limit"); err != nil {
 		t.Fatal(err)
 	}
@@ -356,14 +354,23 @@ func TestTemplatesRender(t *testing.T) {
 			dir := t.TempDir()
 			data := names(name)
 			data.Import = "example.com/app/preas/" + data.Pkg
-			if err := renderAll(dir, data); err != nil {
+			if err := renderTree(preaTemplates, dir, data); err != nil {
 				t.Fatal(err)
 			}
-			for _, tmpl := range []string{"templates/middleware.tmpl", "templates/middleware_func.tmpl"} {
+			for _, tmpl := range []string{middlewareComponentTemplate, middlewareFuncTemplate} {
 				if err := render(filepath.Join(dir, filepath.Base(tmpl)+".go"), tmpl, data); err != nil {
 					t.Fatal(err)
 				}
 			}
 		})
+	}
+}
+
+func TestOutsideProject(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{{"g", "p", "order"}, {"g", "m", "auth"}, {"build"}} {
+		if err := run(args...); err == nil || err.Error() != "go.mod not found: run prea from the project root" {
+			t.Errorf("%v: %v", args, err)
+		}
 	}
 }

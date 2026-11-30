@@ -18,9 +18,6 @@
 # vendor/
 
 .env
-# Internal planning notes, kept out of the repository
-docs/
-
 # Documentation site (site/)
 site/node_modules/
 site/.vitepress/dist/

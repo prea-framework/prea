@@ -1,106 +1,25 @@
 package main
 
 import (
-	"bytes"
-	"cmp"
 	"context"
-	"embed"
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/format"
 	"go/parser"
 	"go/token"
-	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
-	"strings"
-	"text/template"
-	"unicode"
+	"slices"
 
 	"github.com/urfave/cli/v3"
 )
 
 const (
-	frameworkModule = "github.com/prea-framework/prea"
-	preasDir        = "preas"
-	middlewareDir   = "middleware"
+	preasDir      = "preas"
+	middlewareDir = "middleware"
 )
-
-// templates/prea/<path>.tmpl becomes <preá dir>/<path>.go;
-// templates/middleware(_func).tmpl becomes <middleware dir>/<name>.go;
-// templates/new/<path>.tmpl becomes <project>/<path> (prea new). all: keeps
-// the dotfiles, like .gitignore.
-//
-//go:embed all:templates
-var templatesFS embed.FS
-
-// validName takes words of letters, in camel case or joined by "_":
-// OrderItem, orderItem, order_item. Digits are not allowed.
-var validName = regexp.MustCompile(`^[a-zA-Z]+(_[a-zA-Z]+)*$`)
-
-type templateData struct {
-	Pkg       string // orderitem: package and folder (Go packages have no "_")
-	Name      string // OrderItem: types
-	Table     string // order_item
-	Route     string // order-item
-	Framework string
-	Import    string
-	Module    string // prea new: the project's module path
-	WithDB    bool   // prea new --with-db
-}
-
-// names derives every form of a valid name.
-func names(name string) templateData {
-	var words []string
-	for part := range strings.SplitSeq(name, "_") {
-		words = append(words, strings.Split(snakeCase(part), "_")...)
-	}
-	var camel strings.Builder
-	for _, w := range words {
-		if initialisms[w] {
-			camel.WriteString(strings.ToUpper(w))
-		} else {
-			camel.WriteString(strings.ToUpper(w[:1]) + w[1:])
-		}
-	}
-	return templateData{
-		Pkg:       strings.Join(words, ""),
-		Name:      camel.String(),
-		Table:     strings.Join(words, "_"),
-		Route:     strings.Join(words, "-"),
-		Framework: frameworkModule,
-	}
-}
-
-// initialisms keep one case in Go names: APIKey, UserID, HTTPLog.
-var initialisms = map[string]bool{
-	"acl": true, "api": true, "ascii": true, "cpu": true, "css": true, "dns": true,
-	"eof": true, "html": true, "http": true, "https": true, "id": true, "ip": true,
-	"json": true, "jwt": true, "rpc": true, "sla": true, "smtp": true, "sql": true,
-	"ssh": true, "tcp": true, "tls": true, "ttl": true, "udp": true, "ui": true,
-	"uid": true, "uri": true, "url": true, "utf": true, "uuid": true, "xml": true,
-}
-
-// snakeCase splits camel case like the database package does:
-// OrderItem -> order_item, HTTPCode -> http_code.
-func snakeCase(name string) string {
-	runes := []rune(name)
-	var b strings.Builder
-	for i, r := range runes {
-		if unicode.IsUpper(r) && i > 0 {
-			prev := runes[i-1]
-			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
-			if unicode.IsLower(prev) || (unicode.IsUpper(prev) && nextLower) {
-				b.WriteByte('_')
-			}
-		}
-		b.WriteRune(unicode.ToLower(r))
-	}
-	return b.String()
-}
 
 func generateCommand() *cli.Command {
 	return &cli.Command{
@@ -113,7 +32,9 @@ func generateCommand() *cli.Command {
 				Aliases:   []string{"p"},
 				Usage:     "Create a new preá (module, handler, service, repository, model and dtos)",
 				ArgsUsage: "<name>",
-				Action:    withName(generatePrea),
+				Action: withName(validName, validNameHint, func(_ context.Context, _ *cli.Command, name string) error {
+					return generatePrea(".", name)
+				}),
 			},
 			{
 				Name:      "middleware",
@@ -124,171 +45,235 @@ func generateCommand() *cli.Command {
 					Name:  "func",
 					Usage: "plain function instead of a component (no injection; usable as a global middleware)",
 				}},
-				Action: func(ctx context.Context, cmd *cli.Command) error {
-					return withName(func(name string) error {
-						return generateMiddleware(name, cmd.Bool("func"))
-					})(ctx, cmd)
-				},
+				Action: withName(validName, validNameHint, func(_ context.Context, cmd *cli.Command, name string) error {
+					return generateMiddleware(".", name, cmd.Bool("func"))
+				}),
 			},
 		},
 	}
 }
 
-func withName(generate func(name string) error) cli.ActionFunc {
-	return func(_ context.Context, cmd *cli.Command) error {
+// withName returns an action that calls action with the command's only
+// argument. It fails if there isn't exactly one argument, or if it doesn't
+// match valid, telling the user the hint.
+func withName(valid *regexp.Regexp, hint string, action func(ctx context.Context, cmd *cli.Command, name string) error) cli.ActionFunc {
+	return func(ctx context.Context, cmd *cli.Command) error {
 		if cmd.NArg() != 1 {
 			return errors.New("expected exactly one argument: <name>")
 		}
 		name := cmd.Args().First()
-		if !validName.MatchString(name) {
-			return fmt.Errorf("invalid name %q: use letters, in camel case or separated by _ (OrderItem, order_item)", name)
+		if !valid.MatchString(name) {
+			return fmt.Errorf("invalid name %q: %s", name, hint)
 		}
-		return generate(name)
+		return action(ctx, cmd, name)
 	}
 }
 
-func generatePrea(name string) error {
-	project, err := projectModule()
+// generatePrea creates the preá name in preas/ of the project at dir and
+// registers it in preas/preas.go. Every check runs before it writes a file,
+// and a failed write removes the preá.
+func generatePrea(dir, name string) error {
+	p, err := newPrea(dir, name)
 	if err != nil {
 		return err
 	}
 
-	data := names(name)
-	pkg := data.Pkg
-	if token.IsKeyword(pkg) {
-		return fmt.Errorf("invalid name %q: %s is a Go keyword", name, pkg)
+	if err := p.write(dir); err != nil {
+		return err
 	}
-	data.Import = path.Join(project, preasDir, pkg)
-	dir := filepath.Join(preasDir, pkg)
 
-	if _, err := os.Stat(dir); err == nil {
-		return fmt.Errorf("preá %q already exists", pkg)
-	}
-	registry, err := registered(pkg, data.Import)
+	fmt.Printf("preá %q created at %s and registered in %s\n", p.data.Pkg, p.rel, registryFile)
+
+	return nil
+}
+
+// generateMiddleware creates the middleware name in middleware/ of the
+// project at dir: a component or, with plainFunc, a function. Every check
+// runs before it writes the file.
+func generateMiddleware(dir, name string, plainFunc bool) error {
+	m, err := newMiddleware(dir, name, plainFunc)
 	if err != nil {
-		return fmt.Errorf("register module: %w", err)
-	}
-
-	if err := renderAll(dir, data); err != nil {
-		os.RemoveAll(dir)
 		return err
 	}
 
-	if err := os.WriteFile(registryFile, registry, 0o644); err != nil {
-		os.RemoveAll(dir)
-		return fmt.Errorf("register module: %w", err)
+	if err := m.write(dir); err != nil {
+		return err
 	}
 
-	fmt.Printf("preá %q created at %s and registered in %s\n", pkg, dir, registryFile)
+	fmt.Printf("middleware %s created at %s\n", m.data.Name, m.rel)
+
 	return nil
 }
 
-func generateMiddleware(name string, plainFunc bool) error {
-	if _, err := projectModule(); err != nil {
-		return err
+// prea is a preá that passed every check and is ready to be written.
+type prea struct {
+	data     templateData
+	rel      string // its directory, relative to the project
+	registry []byte // preas/preas.go with the preá registered
+}
+
+// newPrea checks that the preá name can be created in the project at dir.
+// It fails if the name is a Go keyword, the preá exists, or preas/preas.go
+// can't register it. It writes nothing.
+func newPrea(dir, name string) (*prea, error) {
+	project, err := projectModule(dir)
+	if err != nil {
+		return nil, err
 	}
 
-	data := names(name)
-	data.Pkg = "middleware"
-	dst := filepath.Join(middlewareDir, data.Table+".go")
-	if _, err := os.Stat(dst); err == nil {
-		return fmt.Errorf("middleware %s already exists", dst)
-	}
-	if file, ok, err := declaredIn(middlewareDir, data.Name); err != nil || ok {
-		return cmp.Or(err, fmt.Errorf("%s is already declared in %s", data.Name, file))
+	p := &prea{data: names(name)}
+	p.data.Import = path.Join(project, preasDir, p.data.Pkg)
+	p.rel = filepath.Join(preasDir, p.data.Pkg)
+
+	if err := p.check(dir, name); err != nil {
+		return nil, err
 	}
 
-	tmpl := "templates/middleware.tmpl"
-	if plainFunc {
-		tmpl = "templates/middleware_func.tmpl"
-	}
-	if err := render(dst, tmpl, data); err != nil {
-		return err
+	if p.registry, err = registered(dir, p.data.Pkg, p.data.Import); err != nil {
+		return nil, fmt.Errorf("register module: %w", err)
 	}
 
-	fmt.Printf("middleware %s created at %s\n", data.Name, dst)
+	return p, nil
+}
+
+// check fails if the preá's package is a Go keyword or the preá exists.
+func (p *prea) check(dir, name string) error {
+	if token.IsKeyword(p.data.Pkg) {
+		return fmt.Errorf("invalid name %q: %s is a Go keyword", name, p.data.Pkg)
+	}
+
+	if exists(filepath.Join(dir, p.rel)) {
+		return fmt.Errorf("preá %q already exists", p.data.Pkg)
+	}
+
 	return nil
 }
 
-// declaredIn reports the file of dir that declares name at the top level.
-func declaredIn(dir, name string) (string, bool, error) {
+// write renders the preá into the project at dir and registers it. On
+// failure it removes the preá.
+func (p *prea) write(dir string) (err error) {
+	dst := filepath.Join(dir, p.rel)
+	defer removeOnFailure(&err, dst)
+
+	if err := renderTree(preaTemplates, dst, p.data); err != nil {
+		return err
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, registryFile), p.registry, 0o644); err != nil {
+		return fmt.Errorf("register module: %w", err)
+	}
+
+	return nil
+}
+
+// middleware is a middleware that passed every check and is ready to be
+// written.
+type middleware struct {
+	data     templateData
+	rel      string // its file, relative to the project
+	template string
+}
+
+// newMiddleware checks that the middleware name can be created in the
+// project at dir. It fails if its file exists or its type is already
+// declared in middleware/. It writes nothing.
+func newMiddleware(dir, name string, plainFunc bool) (*middleware, error) {
+	if _, err := projectModule(dir); err != nil {
+		return nil, err
+	}
+
+	m := &middleware{data: names(name), template: middlewareTemplate(plainFunc)}
+	m.data.Pkg = middlewareDir
+	m.rel = filepath.Join(middlewareDir, m.data.Table+".go")
+
+	if err := m.check(dir); err != nil {
+		return nil, err
+	}
+
+	return m, nil
+}
+
+// check fails if the middleware's file exists or its type is already
+// declared in middleware/.
+func (m *middleware) check(dir string) error {
+	if exists(filepath.Join(dir, m.rel)) {
+		return fmt.Errorf("middleware %s already exists", m.rel)
+	}
+
+	file, err := declaredIn(filepath.Join(dir, middlewareDir), m.data.Name)
+	if err != nil {
+		return err
+	}
+
+	if file != "" {
+		return fmt.Errorf("%s is already declared in %s", m.data.Name, file)
+	}
+
+	return nil
+}
+
+// write renders the middleware into the project at dir.
+func (m *middleware) write(dir string) error {
+	return render(filepath.Join(dir, m.rel), m.template, m.data)
+}
+
+// declaredIn returns the Go file of dir that declares name at the top
+// level, or "" if none does.
+func declaredIn(dir, name string) (string, error) {
 	files, _ := filepath.Glob(filepath.Join(dir, "*.go"))
 	for _, f := range files {
-		file, err := parser.ParseFile(token.NewFileSet(), f, nil, parser.SkipObjectResolution)
+		found, err := declares(f, name)
 		if err != nil {
-			return "", false, err
+			return "", err
 		}
-		for _, decl := range file.Decls {
-			switch d := decl.(type) {
-			case *ast.FuncDecl:
-				if d.Recv == nil && d.Name.Name == name {
-					return f, true, nil
-				}
-			case *ast.GenDecl:
-				for _, spec := range d.Specs {
-					switch sp := spec.(type) {
-					case *ast.TypeSpec:
-						if sp.Name.Name == name {
-							return f, true, nil
-						}
-					case *ast.ValueSpec:
-						for _, n := range sp.Names {
-							if n.Name == name {
-								return f, true, nil
-							}
-						}
-					}
-				}
-			}
+		if found {
+			return f, nil
 		}
 	}
-	return "", false, nil
+
+	return "", nil
 }
 
-// projectModule returns the module path declared in ./go.mod.
-func projectModule() (string, error) {
-	data, err := os.ReadFile("go.mod")
+// declares reports whether the Go file at path declares name at the top
+// level.
+func declares(path, name string) (bool, error) {
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
 	if err != nil {
-		return "", errors.New("go.mod not found: run prea from the project root")
+		return false, err
 	}
-	for line := range strings.Lines(string(data)) {
-		if mod, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
-			return strings.Trim(strings.TrimSpace(mod), `"`), nil
-		}
-	}
-	return "", errors.New("go.mod: module directive not found")
+
+	return slices.ContainsFunc(topLevelIdents(file), func(id *ast.Ident) bool { return id.Name == name }), nil
 }
 
-func renderAll(dir string, data templateData) error {
-	return fs.WalkDir(templatesFS, "templates/prea", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
+// topLevelIdents returns the identifiers file declares at the top level:
+// functions, types, variables and constants. Methods are left out, since
+// their names belong to their types.
+func topLevelIdents(file *ast.File) []*ast.Ident {
+	var idents []*ast.Ident
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil {
+			idents = append(idents, fn.Name)
 		}
-		rel := strings.TrimSuffix(strings.TrimPrefix(name, "templates/prea/"), ".tmpl") + ".go"
-		return render(filepath.Join(dir, filepath.FromSlash(rel)), name, data)
-	})
+		if gen, ok := decl.(*ast.GenDecl); ok {
+			idents = append(idents, specIdents(gen.Specs)...)
+		}
+	}
+
+	return idents
 }
 
-func render(dst, name string, data templateData) error {
-	tmpl, err := template.ParseFS(templatesFS, name)
-	if err != nil {
-		return fmt.Errorf("parse %s: %w", name, err)
-	}
-
-	var buf bytes.Buffer
-	if err := tmpl.Execute(&buf, data); err != nil {
-		return fmt.Errorf("render %s: %w", name, err)
-	}
-
-	src := buf.Bytes()
-	if strings.HasSuffix(dst, ".go") {
-		if src, err = format.Source(src); err != nil {
-			return fmt.Errorf("format %s: %w", name, err)
+// specIdents returns the identifiers that type, variable and constant specs
+// declare.
+func specIdents(specs []ast.Spec) []*ast.Ident {
+	var idents []*ast.Ident
+	for _, spec := range specs {
+		if ts, ok := spec.(*ast.TypeSpec); ok {
+			idents = append(idents, ts.Name)
+		}
+		if vs, ok := spec.(*ast.ValueSpec); ok {
+			idents = append(idents, vs.Names...)
 		}
 	}
 
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(dst, src, 0o644)
+	return idents
 }

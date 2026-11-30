@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -28,11 +29,10 @@ func devCommand() *cli.Command {
 	}
 }
 
-// dev builds and runs the project, then polls the sources every interval.
-// After a change, once nothing changed for one more interval, it rebuilds: a
-// good build replaces the running server (SIGTERM, so it shuts down
-// gracefully), a failed one keeps it. It stops the server when ctx ends or on
-// SIGINT/SIGTERM, which it forwards: the server runs in its own process group.
+// dev builds and runs the project, and rebuilds it every time its sources
+// change and settle: a good build replaces the running server, a failed one
+// keeps it. It stops the server when ctx ends or on a stop signal, which it
+// forwards: the server runs in its own process group.
 //
 // ponytail: polling, not fsnotify (which isn't recursive); a tree walk per
 // interval is cheap at an app's size.
@@ -40,99 +40,179 @@ func dev(ctx context.Context, profile string, interval time.Duration) error {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, stopSignals...)
 	defer signal.Stop(signals)
+
 	dir, err := os.MkdirTemp("", "prea-dev")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(dir)
 
-	var server *exec.Cmd
-	defer func() {
-		if server != nil && server.Process != nil {
-			// While it shuts down, a second Ctrl+C stops it at once.
-			go forward(signals, server)
-		}
-		halt(server)
-	}()
-	sleep := func() bool { // false: stop
-		select {
-		case <-ctx.Done():
-			return false
-		case <-signals:
-			return false
-		case <-time.After(interval):
-			return true
-		}
+	server := &devServer{
+		bin:  filepath.Join(dir, "server"),
+		next: filepath.Join(dir, "next"),
+		env:  []string{envVar(profileEnv, profile)},
 	}
+	defer server.stop(signals)
 
-	seen := sources()
-	for n := 0; ; n++ {
-		bin := filepath.Join(dir, fmt.Sprint("server-", n))
-		if err := buildServer(ctx, bin); err != nil {
-			fmt.Fprintln(os.Stderr, "prea dev:", err, "(the running version keeps serving)")
-		} else {
-			halt(server)
-			server = exec.Command(bin)
-			server.Env = append(os.Environ(), "PREA_PROFILE="+profile) // config.ProfileEnv
-			server.Stdout, server.Stderr = os.Stdout, os.Stderr
-			ownGroup(server)
-			if err := server.Start(); err != nil {
-				return err
-			}
+	w := newWatcher(".", interval)
+	defer w.ticker.Stop()
+
+	for {
+		if err := server.rebuild(ctx); err != nil {
+			return err
 		}
 
-		// Wait for a change, then for the sources to settle (editors save in steps).
-		for changed := false; !changed; {
-			if !sleep() {
-				return nil
-			}
-			now := sources()
-			changed = !maps.Equal(now, seen)
-			seen = now
+		if !w.waitForChange(ctx, signals) {
+			return nil
 		}
-		for settled := false; !settled; {
-			if !sleep() {
-				return nil
-			}
-			now := sources()
-			settled = maps.Equal(now, seen)
-			seen = now
-		}
+
 		fmt.Fprintln(os.Stderr, "prea dev: change detected, rebuilding")
 	}
 }
 
-// halt stops server gracefully and waits for it; nil or exited is fine.
-func halt(server *exec.Cmd) {
+// devServer is the server dev runs. It keeps at most two binaries: the
+// running one and the next build.
+type devServer struct {
+	bin, next string
+	env       []string
+	cmd       *exec.Cmd
+}
+
+// rebuild builds the project and, if it builds, replaces the running server
+// with the new version. A failed build is reported and keeps the running
+// server; rebuild fails only if the new server can't start.
+func (s *devServer) rebuild(ctx context.Context) error {
+	if err := buildServer(ctx, ".", s.next); err != nil {
+		fmt.Fprintln(os.Stderr, "prea dev:", err, "(the running version keeps serving)")
+		return nil
+	}
+
+	shutdown(s.cmd)
+
+	if err := os.Rename(s.next, s.bin); err != nil {
+		return err
+	}
+
+	cmd, err := startServer(s.bin, s.env)
+	s.cmd = cmd
+
+	return err
+}
+
+// stop shuts the server down, forwarding signals to it meanwhile: a second
+// Ctrl+C stops it at once.
+func (s *devServer) stop(signals <-chan os.Signal) {
+	if s.cmd == nil || s.cmd.Process == nil {
+		return
+	}
+
+	go forward(signals, s.cmd)
+	shutdown(s.cmd)
+}
+
+// shutdown sends SIGTERM to server, so it shuts down gracefully, and waits
+// for it to exit. A nil or not started server is a no-op.
+func shutdown(server *exec.Cmd) {
 	if server == nil || server.Process == nil {
 		return
 	}
+
 	server.Process.Signal(syscall.SIGTERM)
 	server.Wait()
 }
 
-// sources maps what dev watches to its modification time: the .go files
-// (tests don't restart the server), config/ and .env. It skips hidden
-// directories and bin/.
-func sources() map[string]time.Time {
+// watcher polls the sources of a project every interval.
+type watcher struct {
+	dir      string
+	interval time.Duration
+	ticker   *time.Ticker
+	seen     map[string]time.Time
+}
+
+func newWatcher(dir string, interval time.Duration) *watcher {
+	return &watcher{dir: dir, interval: interval, ticker: time.NewTicker(interval), seen: sources(dir)}
+}
+
+// waitForChange returns true once the sources changed and then stayed the
+// same for one interval, since editors save in steps. It returns false when
+// ctx ends or a stop signal arrives.
+func (w *watcher) waitForChange(ctx context.Context, signals <-chan os.Signal) bool {
+	// The first poll comes one interval after the wait starts, not at
+	// whatever phase the ticker kept during the build: a change saved right
+	// after a rebuild is then seen on the first poll, not one interval late.
+	w.ticker.Reset(w.interval)
+
+	changed := false
+	for w.tick(ctx, signals) {
+		same := w.poll()
+		if changed && same {
+			return true
+		}
+
+		changed = changed || !same
+	}
+
+	return false
+}
+
+// tick waits for the next tick. It returns false when ctx ends or a stop
+// signal arrives first.
+func (w *watcher) tick(ctx context.Context, signals <-chan os.Signal) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-signals:
+		return false
+	case <-w.ticker.C:
+		return true
+	}
+}
+
+// poll takes a new snapshot of the sources and reports whether it equals
+// the previous one.
+func (w *watcher) poll() bool {
+	now := sources(w.dir)
+	same := maps.Equal(now, w.seen)
+	w.seen = now
+
+	return same
+}
+
+// sources maps what dev watches in the project at dir to its modification
+// time: the .go files (tests don't restart the server), config/ and .env. It
+// skips hidden directories, bin/ and node_modules/.
+func sources(dir string) map[string]time.Time {
 	files := map[string]time.Time{}
-	filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		name := d.Name()
-		if d.IsDir() {
-			if path != "." && (strings.HasPrefix(name, ".") || name == "bin" || name == "node_modules") {
-				return filepath.SkipDir
-			}
+		if d.IsDir() && path != dir && skippedDir(d.Name()) {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !watched(dir, path) {
 			return nil
 		}
-		watched := strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") ||
-			path == ".env" || strings.HasPrefix(path, "config"+string(filepath.Separator))
-		if info, err := d.Info(); watched && err == nil {
+		if info, err := d.Info(); err == nil {
 			files[path] = info.ModTime()
 		}
 		return nil
 	})
+
 	return files
+}
+
+// skippedDir reports whether dev ignores the directory name.
+func skippedDir(name string) bool {
+	return strings.HasPrefix(name, ".") || slices.Contains([]string{"bin", "node_modules"}, name)
+}
+
+// watched reports whether a change to the file at path restarts the project
+// at dir.
+func watched(dir, path string) bool {
+	if strings.HasSuffix(path, ".go") {
+		return !strings.HasSuffix(path, "_test.go")
+	}
+
+	return path == filepath.Join(dir, ".env") || strings.HasPrefix(path, filepath.Join(dir, "config")+string(filepath.Separator))
 }

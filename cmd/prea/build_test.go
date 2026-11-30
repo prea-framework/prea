@@ -29,7 +29,7 @@ func fakeGo(t *testing.T) func() string {
 
 func TestBuildAndTests(t *testing.T) {
 	last := fakeGo(t)
-	newProject(t) // module example.com/app
+	tempProject(t) // module example.com/app
 	for args, want := range map[string]string{
 		"build":                        "build -o bin/app . | profile=dev",
 		"build -o out/server":          "build -o out/server . | profile=dev",
@@ -47,5 +47,25 @@ func TestBuildAndTests(t *testing.T) {
 		if got := last(); got != want {
 			t.Errorf("prea %s ran go %q, want %q", args, got, want)
 		}
+	}
+}
+
+// A failed step of prea new removes the project.
+func TestNewRollback(t *testing.T) {
+	framework, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, "go"), "#!/bin/sh\nexit 1\n")
+	os.Chmod(filepath.Join(bin, "go"), 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Chdir(t.TempDir())
+
+	if err := run("new", "shop", "--local", framework); err == nil || !strings.HasPrefix(err.Error(), "go mod tidy:") {
+		t.Fatalf("got %v, want a go mod tidy error", err)
+	}
+	if _, err := os.Stat("shop"); !os.IsNotExist(err) {
+		t.Fatal("a failed prea new must remove the project")
 	}
 }
