@@ -47,8 +47,6 @@ func testsCommand() *cli.Command {
 			// One package at a time: the packages share the tests database,
 			// and two of them creating the same tables at once (schema:
 			// create-drop) collide.
-			// ponytail: serializes every package; a database per test would
-			// let them run in parallel again.
 			if !hasFlag(args, "-p") {
 				args = append([]string{"-p", "1"}, args...)
 			}
